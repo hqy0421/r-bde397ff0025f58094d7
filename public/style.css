@@ -112,6 +112,10 @@ h2 { font-size: 1rem; margin: 0 0 10px; }
 .issues span { color: var(--muted); }
 .outputs { display: grid; gap: 6px; }
 .primary { background: var(--green); color: white; border-color: var(--green); }
+.recut { border-color: #c9a86a; }
+.recut-actions { display: grid; gap: 6px; margin-bottom: 10px; }
+.recut-actions button { min-height: 42px; }
+#recutIssues button[aria-pressed="true"] { border-color: #7a3aa6; }
 .draft-tools { margin-top: 8px; font-size: .84rem; }
 .draft-tools summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .draft-tools form, .file-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 7px; }

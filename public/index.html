@@ -61,6 +61,14 @@
             <path id="ink" fill="#23473a" fill-rule="evenodd"/>
             <path id="gap" fill="url(#hatch)" fill-rule="evenodd"/>
             <path id="detached" fill="#d78480" fill-rule="evenodd"/>
+            <g id="recutLayer" visibility="hidden">
+              <path id="recutAdded" fill="#2f6db3" fill-opacity=".42" fill-rule="evenodd"/>
+              <path id="recutStroke" fill="none" stroke="#b53a22" stroke-width=".13"
+                stroke-linejoin="round" stroke-linecap="square"/>
+              <path id="recutConflict" fill="#d22f3f" fill-opacity=".85" fill-rule="evenodd"/>
+              <path id="recutIsland" fill="none" stroke="#7a3aa6" stroke-width=".16"
+                stroke-dasharray=".34 .22"/>
+            </g>
             <rect id="gridLayer" fill="url(#grid)"/>
             <path id="focusRegion" fill="none" stroke="#a62930" stroke-width=".16"/>
             <rect id="cursorCell" width="1" height="1" fill="none" stroke="#1d5baf" stroke-width=".13" visibility="hidden"/>
@@ -110,6 +118,23 @@
             </div>
           </details>
         </section>
+        <section class="recut" aria-labelledby="recutTitle">
+          <h2 id="recutTitle">实物补切</h2>
+          <p id="recutVerdict" class="verdict" data-blocked="true">先载入已裁切的实物底稿，再在格稿上追加开口。</p>
+          <div class="recut-actions">
+            <button type="button" id="loadBaseline">载入实物底稿</button>
+            <button type="button" id="recutCheck" disabled>核对当前新稿</button>
+            <button type="button" class="primary" id="recutExport" disabled>下载补切裁版 SVG</button>
+          </div>
+          <input id="baselineInput" type="file" accept=".json,application/json" hidden>
+          <dl class="metrics">
+            <div><dt>本次新开口</dt><dd id="recutAdded">—</dd></div>
+            <div><dt>旧孔冲突格</dt><dd id="recutConflicts">—</dd></div>
+            <div><dt>补切后掉片</dt><dd id="recutIslands">—</dd></div>
+          </dl>
+          <div id="recutIssues" class="issues" aria-label="定位补切问题"></div>
+        </section>
+
         <p id="notice" class="notice" role="status"></p>
       </aside>
     </div>

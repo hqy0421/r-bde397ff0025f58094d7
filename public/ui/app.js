@@ -1,6 +1,8 @@
 import { boardMm, emptyBoard, readBoard, serialiseBoard } from '../model/board.js';
 import { inspectBoard } from '../analysis/inspection.js';
 import { buildArtifact } from '../output/artifacts.js';
+import { buildRecutArtifact } from '../output/recut-artifact.js';
+import { planRecut } from '../analysis/recut.js';
 import { DraftSession, restoreBoard } from '../workspace/session.js';
 import { placeBoard } from '../workspace/proof-preferences.js';
 import { BoardView, clientCell } from './board-view.js';
@@ -60,6 +62,14 @@ function wire(board, initialNotice) {
   let report;
   let message = initialNotice;
   let loadSequence = 0;
+
+  // 补切流程的独立状态：baseline 是已经走过旧刀线的实物底稿。
+  let baseline = null;
+  let recutPlan = null;
+  let recutConflicts = [];
+  let recutError = '';
+  let recutSelected = null;
+  let recutBoard = null;
 
   function syncFields() {
     byId('nameInput').value = session.board.title;
@@ -123,12 +133,75 @@ function wire(board, initialNotice) {
     const location = cursor ? '行 ' + (cursor.y + 1) + '，列 ' + (cursor.x + 1) + '。' : '';
     byId('boardHint').textContent = location + (view === 'design' ?
       '滑动连续绘制。键盘用方向键移格、空格落笔。' : '切换到设计视图可绘制。');
-    painter.draw(current, report, view, selected ? report[selected.kind][selected.index] : null, cursor);
+    const recutFresh = baseline && !recutError && recutPlan && recutBoard === current ?
+      { plan: recutPlan, conflicts: [] } :
+      (baseline && recutConflicts.length && recutBoard === current ? { plan: null, conflicts: recutConflicts } : null);
+    painter.draw(current, report, view, selected ? report[selected.kind][selected.index] : null, cursor,
+      recutFresh);
     for (const button of byId('issues').querySelectorAll('button')) {
       button.setAttribute('aria-pressed', String(
         selected?.kind === button.dataset.kind && selected.index === Number(button.dataset.index)
       ));
     }
+    renderRecut();
+  }
+
+  function renderRecutIssues(hide = false) {
+    const container = byId('recutIssues');
+    container.replaceChildren();
+    if (hide) return;
+    const push = (kind, index, label, cells) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.recutKind = kind;
+      button.dataset.index = index;
+      button.setAttribute('aria-pressed', String(
+        recutSelected?.kind === kind && recutSelected.index === index));
+      button.textContent = label;
+      const detail = document.createElement('span');
+      detail.textContent = cells + ' 格';
+      button.append(detail);
+      container.append(button);
+    };
+    recutConflicts.forEach((cell, index) =>
+      push('conflict', index, '冲突格 · 行 ' + (cell.y + 1) + ' 列 ' + (cell.x + 1), 1));
+    recutPlan?.newIslands.forEach((region, index) =>
+      push('island', index, '新掉片 ' + (index + 1), region.cells.length));
+  }
+
+  function renderRecut() {
+    const verdict = byId('recutVerdict');
+    const stale = Boolean(baseline && recutBoard && recutBoard !== session.board);
+    byId('loadBaseline').textContent = baseline ? '更换实物底稿' : '载入实物底稿';
+    byId('recutCheck').disabled = !baseline;
+    let text;
+    let blocked = true;
+    if (!baseline) {
+      text = '先载入已裁切的实物底稿，再在格稿上追加开口。';
+    } else if (stale) {
+      text = '格稿已改动，补切核对结果过期，请重新核对。';
+    } else if (recutError) {
+      text = recutError;
+    } else if (!recutPlan) {
+      text = '实物底稿已就位（' + baseline.title + '），追加开口后点「核对当前新稿」。';
+    } else if (recutPlan.islands.length > 0) {
+      text = recutPlan.newIslands.length > 0
+        ? '补切会造成新掉片，已暂停发放，请按紫色定位补桥后重新核对。'
+        : '稿面仍有历史悬空纸片，补切裁版暂不发放。';
+    } else if (recutPlan.addedCount === 0) {
+      text = '当前新稿与实物底稿一致，没有需要补切的开口。';
+    } else {
+      blocked = false;
+      text = '补切刀线已就绪：' + recutPlan.openPaths.length + ' 条开放路径、' +
+        recutPlan.rings.length + ' 个闭合环，不含旧刀线，纸料仍连外框。';
+    }
+    verdict.textContent = text;
+    verdict.dataset.blocked = String(blocked);
+    byId('recutAdded').textContent = recutPlan && !stale ? String(recutPlan.addedCount) : '—';
+    byId('recutConflicts').textContent = recutConflicts.length && !stale ? String(recutConflicts.length) : '—';
+    byId('recutIslands').textContent = recutPlan && !stale ? String(recutPlan.newIslands.length) : '—';
+    byId('recutExport').disabled = !(recutPlan?.canRecut && !stale);
+    renderRecutIssues(stale);
   }
 
   function clearStroke(commit = false) {
@@ -143,6 +216,8 @@ function wire(board, initialNotice) {
     loadSequence++;
     message = '';
     selected = null;
+    // 板一旦改动，之前的补切核对即过期，需要重新核对后才能发放。
+    if (recutBoard) resetRecut();
   }
 
   function changeView(next) {
@@ -319,6 +394,81 @@ function wire(board, initialNotice) {
       render();
     });
   }
+
+  async function readBoardFile(file) {
+    if (file.size > 64 * 1024) throw new Error('JSON 稿件不可超过 64 KiB。');
+    try {
+      return readBoard(JSON.parse(await file.text()));
+    } catch (error) {
+      throw error instanceof SyntaxError ? new Error('JSON 稿件无法解析。') : error;
+    }
+  }
+
+  function resetRecut() {
+    recutPlan = null;
+    recutConflicts = [];
+    recutError = '';
+    recutSelected = null;
+    recutBoard = null;
+  }
+
+  byId('loadBaseline').addEventListener('click', () => byId('baselineInput').click());
+  byId('baselineInput').addEventListener('change', async event => {
+    const [file] = event.target.files;
+    event.target.value = '';
+    if (!file) return;
+    try {
+      baseline = await readBoardFile(file);
+      resetRecut();
+      message = '已载入实物底稿：' + baseline.title + '。可在格稿上追加开口后核对。';
+    } catch (error) {
+      message = error.message;
+    }
+    render();
+  });
+
+  byId('recutCheck').addEventListener('click', () => {
+    if (!baseline) return;
+    resetRecut();
+    try {
+      recutPlan = planRecut(baseline, session.board);
+      recutBoard = session.board;
+      recutError = '';
+      message = recutPlan.addedCount === 0
+        ? '当前新稿与实物底稿一致，没有需要补切的开口。'
+        : '补切核对完成：新增 ' + recutPlan.addedCount + ' 格开口。';
+    } catch (error) {
+      recutError = error.message;
+      recutConflicts = error.conflicts ?? [];
+      recutBoard = session.board;
+      message = error.message;
+    }
+    view = 'cut';
+    render();
+  });
+
+  byId('recutExport').addEventListener('click', () => {
+    if (!baseline || recutBoard !== session.board) return;
+    try {
+      const artifact = buildRecutArtifact(baseline, session.board);
+      download(basename(session.board) + '-recut.svg', artifact, 'image/svg+xml');
+      message = '已生成补切裁版 SVG（仅含本次新刀线）。';
+    } catch (error) {
+      message = error.message;
+    }
+    render();
+  });
+
+  // 点诊断条目：冲突格/新掉片在图上定位（切换到裁版视图并高亮）。
+  byId('recutIssues').addEventListener('click', event => {
+    const chosen = event.target.closest('[data-recut-kind]');
+    if (!chosen) return;
+    const next = { kind: chosen.dataset.recutKind, index: Number(chosen.dataset.index) };
+    recutSelected = recutSelected?.kind === next.kind &&
+      recutSelected.index === next.index ? null : next;
+    view = 'cut';
+    render();
+  });
 
   syncFields();
   render();
